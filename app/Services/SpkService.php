@@ -8,60 +8,12 @@ use App\Models\Penilaian;
 
 class SpkService
 {
-    public function hitungSAW()
-    {
-        $kriterias = Kriteria::all();
-        $alternatifs = Alternatif::with('penilaians')->get();
-
-        $minMax = [];
-        foreach ($kriterias as $k) {
-            $nilaiKriteria = Penilaian::query()->where('kriteria_id', $k->id)->pluck('nilai')->toArray();
-            if (empty($nilaiKriteria)) continue;
-            
-            $minMax[$k->id] = [
-                'max' => max($nilaiKriteria),
-                'min' => min($nilaiKriteria),
-            ];
-        }
-
-        $hasilSAW = [];
-        foreach ($alternatifs as $alt) {
-            $totalNilai = 0;
-            foreach ($kriterias as $k) {
-                $penilaian = $alt->penilaians->where('kriteria_id', $k->id)->first();
-                $nilaiAsli = $penilaian ? $penilaian->nilai : 0;
-
-                if ($k->tipe == 'benefit') {
-                    $normalisasi = $minMax[$k->id]['max'] != 0 ? $nilaiAsli / $minMax[$k->id]['max'] : 0;
-                } else { 
-                    $normalisasi = $nilaiAsli != 0 ? $minMax[$k->id]['min'] / $nilaiAsli : 0;
-                }
-                $totalNilai += $normalisasi * $k->bobot;
-            }
-
-            $hasilSAW[] = [
-                'alternatif_id' => $alt->id,
-                'nama_sepatu' => $alt->nama_sepatu,
-                'nilai_saw' => $totalNilai
-            ];
-        }
-
-        usort($hasilSAW, function ($a, $b) {
-            return $b['nilai_saw'] <=> $a['nilai_saw'];
-        });
-
-        foreach ($hasilSAW as $index => $hasil) {
-            $hasilSAW[$index]['rank'] = $index + 1;
-        }
-
-        return collect($hasilSAW);
-    }
-
     public function hitungTOPSIS()
     {
         $kriterias = Kriteria::all();
         $alternatifs = Alternatif::with('penilaians')->get();
 
+        // 1. Mencari Nilai Pembagi (Euclidean Norm / Akar dari total kuadrat)
         $pembagi = [];
         foreach ($kriterias as $k) {
             $nilaiKriteria = Penilaian::query()->where('kriteria_id', $k->id)->pluck('nilai')->toArray();
@@ -71,6 +23,7 @@ class SpkService
             $pembagi[$k->id] = sqrt($sumKuadrat);
         }
 
+        // 2. Matriks Keputusan Ternormalisasi Terbobot (Matriks Y)
         $matriksY = [];
         foreach ($alternatifs as $alt) {
             foreach ($kriterias as $k) {
@@ -82,6 +35,7 @@ class SpkService
             }
         }
 
+        // 3. Menentukan Solusi Ideal Positif (A+) & Ideal Negatif (A-)
         $idealPositif = [];
         $idealNegatif = [];
 
@@ -92,12 +46,13 @@ class SpkService
             if ($k->tipe == 'benefit') {
                 $idealPositif[$k->id] = max($nilaiPerKriteria);
                 $idealNegatif[$k->id] = min($nilaiPerKriteria);
-            } else { 
+            } else { // Sifat Cost (Harga)
                 $idealPositif[$k->id] = min($nilaiPerKriteria);
                 $idealNegatif[$k->id] = max($nilaiPerKriteria);
             }
         }
 
+        // 4. Menghitung Jarak Solusi Ideal (D+ dan D-) & Nilai Preferensi (V)
         $hasilTOPSIS = [];
         foreach ($alternatifs as $alt) {
             $jarakPositif = 0;
@@ -105,27 +60,35 @@ class SpkService
 
             foreach ($kriterias as $k) {
                 $y = $matriksY[$alt->id][$k->id] ?? 0;
-                $jarakPositif += pow($y - $idealPositif[$k->id], 2);
-                $jarakNegatif += pow($y - $idealNegatif[$k->id], 2);
+                $jarakPositif += pow($y - ($idealPositif[$k->id] ?? 0), 2);
+                $jarakNegatif += pow($y - ($idealNegatif[$k->id] ?? 0), 2);
             }
 
             $dPositif = sqrt($jarakPositif);
             $dNegatif = sqrt($jarakNegatif);
+            
+            // Rumus baku preferensi TOPSIS: D- / (D- + D+)
             $preferensi = ($dPositif + $dNegatif) != 0 ? $dNegatif / ($dPositif + $dNegatif) : 0;
 
             $hasilTOPSIS[] = [
                 'alternatif_id' => $alt->id,
                 'nama_sepatu' => $alt->nama_sepatu,
-                'nilai_topsis' => $preferensi
+                'skor_topsis' => $preferensi,       // Target utama HasilChartWidget baru
+                'topsis_nilai' => $preferensi,      // Alias cadangan
+                'nilai_gabungan' => $preferensi,    // Alias pengaman anti-error tabel lama
             ];
         }
 
+        // 5. Mengurutkan dari nilai preferensi terbesar ke terkecil
         usort($hasilTOPSIS, function ($a, $b) {
-            return $b['nilai_topsis'] <=> $a['nilai_topsis'];
+            return $b['skor_topsis'] <=> $a['skor_topsis'];
         });
 
+        // 6. Memberikan peringkat (Ranking)
         foreach ($hasilTOPSIS as $index => $hasil) {
-            $hasilTOPSIS[$index]['rank'] = $index + 1;
+            $rank = $index + 1;
+            $hasilTOPSIS[$index]['rank'] = $rank;
+            $hasilTOPSIS[$index]['rank_akhir'] = $rank;
         }
 
         return collect($hasilTOPSIS);
@@ -133,35 +96,16 @@ class SpkService
 
     public function getPerbandingan()
     {
-        $saw = $this->hitungSAW()->keyBy('alternatif_id');
-        $topsis = $this->hitungTOPSIS()->keyBy('alternatif_id');
+        $topsis = $this->hitungTOPSIS();
 
         $perbandingan = [];
-        foreach ($saw as $id => $dataSaw) {
-            $sawNilai = $dataSaw['nilai_saw'];
-            $topsisNilai = $topsis[$id]['nilai_topsis'] ?? 0;
-            
-            // MENGGABUNGKAN NILAI: Rata-rata dari skor SAW dan TOPSIS
-            $nilaiGabungan = ($sawNilai + $topsisNilai) / 2;
-
+        foreach ($topsis as $data) {
             $perbandingan[] = [
-                'nama_sepatu' => $dataSaw['nama_sepatu'],
-                'saw_rank' => $dataSaw['rank'],
-                'saw_nilai' => $sawNilai,
-                'topsis_rank' => $topsis[$id]['rank'] ?? '-',
-                'topsis_nilai' => $topsisNilai,
-                'nilai_gabungan' => $nilaiGabungan,
+                'nama_sepatu' => $data['nama_sepatu'],
+                'topsis_rank' => $data['rank'],          // Peringkat murni TOPSIS
+                'topsis_nilai' => $data['skor_topsis'],  // Skor murni TOPSIS
+                'nilai_gabungan' => $data['skor_topsis'] // Pengaman anti-error
             ];
-        }
-
-        // URUTKAN BERDASARKAN NILAI GABUNGAN (Tertinggi ke Terendah)
-        usort($perbandingan, function ($a, $b) {
-            return $b['nilai_gabungan'] <=> $a['nilai_gabungan'];
-        });
-
-        // BUAT RANKING AKHIR YANG SUDAH MENYATU
-        foreach ($perbandingan as $index => $data) {
-            $perbandingan[$index]['rank_akhir'] = $index + 1;
         }
 
         return collect($perbandingan);

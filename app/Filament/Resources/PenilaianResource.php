@@ -26,15 +26,28 @@ class PenilaianResource extends Resource
     {
         return $form
             ->schema([
+                // 1. Pilih dulu ini mau menilai sepatu apa:
                 Forms\Components\Select::make('alternatif_id')
                     ->relationship('alternatif', 'nama_sepatu')
-                    ->required(),
-                Forms\Components\Select::make('kriteria_id')
-                    ->relationship('kriteria', 'nama')
-                    ->required(),
-                Forms\Components\TextInput::make('nilai')
-                    ->numeric()
-                    ->required(),
+                    ->label('Pilih Sepatu yang Akan Dinilai')
+                    ->required()
+                    ->columnSpanFull(),
+
+                // 2. Jurus pamungkas: Otomatis bikin kotak input sesuai jumlah kriteria di DB!
+                Forms\Components\Section::make('Masukkan Nilai Untuk Semua Kriteria')
+                    ->description('Isi angka langsung untuk kelima kriteria di bawah ini:')
+                    ->schema(function () {
+                        // Ambil semua data kriteria dari database
+                        $kriterias = \App\Models\Kriteria::all();
+                        
+                        return $kriterias->map(function ($kriteria) {
+                            return Forms\Components\TextInput::make("input_nilai.{$kriteria->id}")
+                                ->label("{$kriteria->nama} ({$kriteria->kode_kriteria})") // Nampilin nama & kode kriteria
+                                ->numeric()
+                                ->required();
+                        })->toArray();
+                    })
+                    ->columns(2),
             ]);
     }
 
@@ -42,12 +55,23 @@ class PenilaianResource extends Resource
     {
         return $table
             ->columns([
-                Tables\Columns\TextColumn::make('alternatif.nama_sepatu')->label('Alternatif'),
-                Tables\Columns\TextColumn::make('kriteria.nama')->label('Kriteria'),
-                Tables\Columns\TextColumn::make('nilai'),
+                Tables\Columns\TextColumn::make('alternatif.nama_sepatu')
+                    ->label('Alternatif')
+                    ->sortable()
+                    ->searchable(),
+                Tables\Columns\TextColumn::make('kriteria.nama')
+                    ->label('Kriteria')
+                    ->sortable(),
+                Tables\Columns\TextInputColumn::make('nilai')
+                    ->label('Nilai Mentah')
+                    ->rules(['required', 'numeric'])
+                    ->sortable(),
             ])
+            ->defaultSort('alternatif.nama_sepatu', 'asc')
             ->filters([
-                //
+                Tables\Filters\SelectFilter::make('alternatif_id')
+                    ->relationship('alternatif', 'nama_sepatu')
+                    ->label('Filter Sepatu'),
             ])
             ->actions([
                 Tables\Actions\EditAction::make(),

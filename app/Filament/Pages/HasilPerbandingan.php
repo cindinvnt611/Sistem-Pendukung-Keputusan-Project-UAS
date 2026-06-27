@@ -9,7 +9,7 @@ class HasilPerbandingan extends Page
 {
     protected static ?string $navigationIcon = 'heroicon-o-document-text';
     protected static ?string $navigationLabel = 'Hasil Perhitungan';
-    protected static ?string $title = 'Perbandingan Hasil SAW dan TOPSIS';
+    protected static ?string $title = 'Hasil Perhitungan TOPSIS';
     protected static ?string $navigationGroup = 'Laporan';
 
     protected static string $view = 'filament.pages.hasil-perbandingan';
